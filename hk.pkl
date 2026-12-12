@@ -1,11 +1,11 @@
 // Hook templates from nnutter/hk-config. Both package paths name the same
 // hk-config release, and that release targets the hk pin in mise.toml.
 amends
-  "package://github.com/nnutter/hk-config/releases/download/v2.11.1-6/hk-config@2.11.1-6#/Config.pkl"
+  "package://github.com/nnutter/hk-config/releases/download/v2.16.0-0/hk-config@2.16.0-0#/Config.pkl"
 
-import "package://github.com/jdx/hk/releases/download/v2.11.1/hk@2.11.1#/Builtins.pkl" as Hk
+import "package://github.com/jdx/hk/releases/download/v2.16.0/hk@2.16.0#/Builtins.pkl" as Hk
 import
-  "package://github.com/nnutter/hk-config/releases/download/v2.11.1-6/hk-config@2.11.1-6#/Hooks.pkl"
+  "package://github.com/nnutter/hk-config/releases/download/v2.16.0-0/hk-config@2.16.0-0#/Hooks.pkl"
   as Hooks
 
 // Report every failing step instead of stopping at the first one, so one run
