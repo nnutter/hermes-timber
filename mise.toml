@@ -8,7 +8,7 @@ uv = "latest"
 node = "24.22.1"
 
 # hk is pinned: hk.pkl imports an exact hk release, and hk-config targets it.
-hk = "2.11.1"
+hk = "2.16.0"
 
 ruff = "latest"
 "pypi:ty" = "latest"
