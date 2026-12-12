@@ -26,6 +26,10 @@ prettier = "latest"
 "github:nnutter/mdlint" = "latest"
 "github:nnutter/timber" = "latest"
 
+[tasks.upgrade]
+description = "Upgrade and commit mise tools and shared hk config"
+run = "scripts/upgrade-tools"
+
 [tasks.all]
 description = "Run fix, test, and check"
 run = [{ task = "fix" }, { task = "test" }, { task = "check" }]
@@ -52,6 +56,10 @@ run = [{ task = "fix" }]
 [tasks.check]
 description = "Check all files without writing fixes"
 run = "hk check --all"
+
+[tasks.validate]
+description = "Run checks and tests without applying fixes"
+run = [{ task = "check" }, { task = "test" }]
 
 [tasks.lint]
 description = "Alias for check"
