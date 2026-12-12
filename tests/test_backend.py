@@ -369,7 +369,7 @@ def test_invalid_input_never_creates(sandbox: Sandbox, body: dict[str, str | boo
 
 def test_ownership_preserves_existing_and_edited_folders(sandbox: Sandbox) -> None:
 	# Create before sync, so an exact user Project can be reused without claiming it.
-	command("timber", "create", "existing@example/demo", "--no-herdr", cwd=sandbox.root)
+	command("timber", "create", "existing@example/demo", cwd=sandbox.root)
 	wt = sandbox.state().worktrees[0]
 	with contextlib.closing(projects_db.connect()) as db:
 		pid = projects_db.create_project(db, name="User project", folders=[wt.path])
@@ -406,8 +406,8 @@ def test_user_deleted_owned_folder_stays_deleted(sandbox: Sandbox) -> None:
 
 
 def test_ambiguous_existing_projects_are_not_adopted(sandbox: Sandbox) -> None:
-	command("timber", "create", "one@example/demo", "--no-herdr", cwd=sandbox.root)
-	command("timber", "create", "two@example/demo", "--no-herdr", cwd=sandbox.root)
+	command("timber", "create", "one@example/demo", cwd=sandbox.root)
+	command("timber", "create", "two@example/demo", cwd=sandbox.root)
 	items = sandbox.state().worktrees
 	with contextlib.closing(projects_db.connect()) as db:
 		for wt in items:

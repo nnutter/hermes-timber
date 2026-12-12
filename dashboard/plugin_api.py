@@ -1770,7 +1770,7 @@ def create(body: Create) -> Created:
 				raise HTTPException(409, "Worktree already exists; refresh instead of retrying")
 		if body.upstream:
 			valid_name(body.upstream)
-		argv = ["timber", "create", f"{body.name}@{body.repo}", "--no-herdr"]
+		argv = ["timber", "create", f"{body.name}@{body.repo}"]
 		if body.upstream:
 			argv.extend(["--upstream", body.upstream])
 		failure: str | None = None
