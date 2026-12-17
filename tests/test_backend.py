@@ -694,6 +694,52 @@ def test_timber_binary_falls_back_to_a_mise_install(
 	assert api.timber_binary() == str(binary)
 
 
+def test_gh_binary_prefers_gh_bin(monkeypatch: pytest.MonkeyPatch) -> None:
+	monkeypatch.setenv("GH_BIN", "/opt/tools/gh")
+	assert api.gh_binary() == "/opt/tools/gh"
+
+
+def test_gh_binary_falls_back_to_a_mise_install(
+	monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+	home = tmp_path / "home"
+	binary = home / ".local/share/mise/installs/gh/2.108.0/gh_2.108.0_linux_amd64/bin/gh"
+	binary.parent.mkdir(parents=True)
+	binary.write_text("#!/bin/sh\nexit 0\n")
+	binary.chmod(0o755)
+	empty = tmp_path / "empty"
+	empty.mkdir()
+	monkeypatch.delenv("GH_BIN", raising=False)
+	monkeypatch.setenv("HOME", str(home))
+	monkeypatch.setenv("PATH", str(empty))
+	assert api.gh_binary() == str(binary)
+
+
+def test_run_resolves_gh_for_the_gateway_environment(
+	monkeypatch: pytest.MonkeyPatch,
+) -> None:
+	calls: list[list[str]] = []
+
+	def fake_run(argv: list[str], **_kwargs: object) -> subprocess.CompletedProcess[str]:
+		calls.append(argv)
+		return subprocess.CompletedProcess(argv, 0, "", "")
+
+	monkeypatch.setattr(api, "gh_binary", lambda: "/resolved/gh")
+	monkeypatch.setattr(api.subprocess, "run", fake_run)
+	api.run(["gh", "pr", "view"])
+	assert calls == [["/resolved/gh", "pr", "view"]]
+
+
+def test_missing_gh_explains_the_gateway_environment(
+	monkeypatch: pytest.MonkeyPatch,
+) -> None:
+	monkeypatch.setattr(api, "gh_binary", lambda: None)
+	with pytest.raises(HTTPException) as caught:
+		api.run(["gh", "pr", "view"])
+	assert caught.value.status_code == 502
+	assert "GH_BIN" in caught.value.detail
+
+
 def test_run_resolves_timber_for_the_gateway_environment(
 	monkeypatch: pytest.MonkeyPatch,
 ) -> None:

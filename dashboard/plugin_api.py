@@ -340,46 +340,72 @@ def locked() -> Generator[sqlite3.Connection]:
 				db.commit()
 
 
-def timber_binary() -> str | None:
-	"""The Timber executable for this gateway's service environment.
+def external_binary(name: str, override_env: str, candidates: list[Path]) -> str | None:
+	"""An executable for this gateway's service environment.
 
 	Systemd/launchd services start with a PATH that omits mise's shims and
-	Homebrew's bin, so a `timber` that works in a login shell can be invisible
-	to the gateway. Prefer an explicit TIMBER_BIN, then PATH, then the usual
-	mise/Homebrew install locations this plugin is developed and run from.
+	Homebrew's bin, so a tool that works in a login shell can be invisible to
+	the gateway. Prefer an explicit override, then PATH, then the install
+	locations this plugin is developed and run from.
 	"""
-	override = os.environ.get("TIMBER_BIN", "").strip()
+	override = os.environ.get(override_env, "").strip()
 	if override:
 		return override
-	found = shutil.which("timber")
+	found = shutil.which(name)
 	if found is not None:
 		return found
-	home = Path.home()
-	installs = home / ".local/share/mise/installs/github-nnutter-timber"
-	candidates = [
-		installs / "latest" / "timber",
-		*sorted(installs.glob("*/timber"), reverse=True),
-		home / ".local/share/mise/shims/timber",
-		Path("/opt/homebrew/bin/timber"),
-		Path("/usr/local/bin/timber"),
-	]
 	for candidate in candidates:
 		if candidate.is_file() and os.access(candidate, os.X_OK):
 			return str(candidate)
 	return None
 
 
+def timber_binary() -> str | None:
+	home = Path.home()
+	installs = home / ".local/share/mise/installs/github-nnutter-timber"
+	return external_binary(
+		"timber",
+		"TIMBER_BIN",
+		[
+			installs / "latest" / "timber",
+			*sorted(installs.glob("*/timber"), reverse=True),
+			home / ".local/share/mise/shims/timber",
+			Path("/opt/homebrew/bin/timber"),
+			Path("/usr/local/bin/timber"),
+		],
+	)
+
+
+def gh_binary() -> str | None:
+	home = Path.home()
+	installs = home / ".local/share/mise/installs/gh"
+	return external_binary(
+		"gh",
+		"GH_BIN",
+		[
+			*sorted(installs.glob("*/*/bin/gh"), reverse=True),
+			home / ".local/share/mise/shims/gh",
+			Path("/opt/homebrew/bin/gh"),
+			Path("/usr/local/bin/gh"),
+		],
+	)
+
+
 def run(
 	argv: list[str], cwd: Path | None = None, timeout: int = COMMAND_TIMEOUT
 ) -> subprocess.CompletedProcess[str]:
-	if argv and argv[0] == "timber":
-		binary = timber_binary()
+	if argv and argv[0] in {"timber", "gh"}:
+		name = argv[0]
+		binary = timber_binary() if name == "timber" else gh_binary()
 		if binary is None:
+			label = "Timber" if name == "timber" else "The GitHub CLI (gh)"
+			override = "TIMBER_BIN" if name == "timber" else "GH_BIN"
 			raise HTTPException(
 				502,
-				"Timber is not available to the gateway: `timber` is not on its PATH "
-				"(mise shims are not), TIMBER_BIN is unset, and no mise/Homebrew install "
-				"was found. Install Timber for the gateway service or set TIMBER_BIN.",
+				f"{label} is not available to the gateway: `{name}` is not on its "
+				f"PATH (mise shims are not), {override} is unset, and no "
+				"mise/Homebrew install was found. Install it for the gateway "
+				f"service or set {override}.",
 			)
 		argv = [binary, *argv[1:]]
 	try:
