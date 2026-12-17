@@ -41,7 +41,7 @@ import type {
   Worktree,
   WorktreeState,
 } from "./contracts";
-import { authenticationFailure, pollDelay } from "./polling";
+import { authenticationFailure, pluginUnavailable, pollDelay } from "./polling";
 import { assertScope } from "./scope";
 
 const TOOLBAR_HEIGHT = 34;
@@ -128,41 +128,52 @@ const SORT_MODES: Array<{
 export function WorktreeView({
   context,
   scope,
+  agent,
+  serving,
   online,
   cwd,
   surface,
 }: {
   context: PluginContext;
   scope: string;
+  agent: string;
+  serving: string;
   online: boolean;
   cwd: string;
   surface: "panel" | "page";
 }) {
   const client = useQueryClient();
-  const queryKey = ["hermes-timber", scope, "state"] as const;
+  const queryKey = ["hermes-timber", scope, agent, "state"] as const;
   const failures = useRef(0);
   const [authenticationRequired, setAuthenticationRequired] = useState(() =>
     authenticationFailure(client.getQueryState(queryKey)?.error),
   );
+  // The agent whose home does not carry this plugin. Hermes 1.0 scopes REST to
+  // the focused chat's agent, and that agent may not have Timber installed.
+  const [unavailableAgent, setUnavailableAgent] = useState<string | null>(null);
   const listing = useQuery({
     queryKey,
     queryFn: async () => {
-      assertScope(scope);
+      assertScope(scope, agent);
       try {
         const result = parseState(await context.rest<unknown>("/state"));
-        assertScope(scope);
+        assertScope(scope, agent);
         failures.current = 0;
         setAuthenticationRequired(false);
+        setUnavailableAgent(null);
         return result;
       } catch (failure) {
         failures.current += 1;
         if (authenticationFailure(failure)) setAuthenticationRequired(true);
+        if (pluginUnavailable(failure)) setUnavailableAgent(agent);
         throw failure;
       }
     },
-    enabled: online && !authenticationRequired,
+    enabled: online && !authenticationRequired && unavailableAgent !== agent,
     refetchInterval: () =>
-      authenticationRequired ? false : pollDelay(failures.current),
+      authenticationRequired || unavailableAgent === agent
+        ? false
+        : pollDelay(failures.current),
     refetchOnWindowFocus: false,
     refetchOnReconnect: false,
     retry: false,
@@ -264,7 +275,7 @@ export function WorktreeView({
   const disabled = !ready || toolbarBusy || collecting;
 
   const check = () => {
-    assertScope(scope);
+    assertScope(scope, agent);
     if (
       authenticationRequired ||
       client.getQueryState(queryKey)?.status !== "success"
@@ -284,10 +295,10 @@ export function WorktreeView({
     return response;
   };
   const refresh = async () => {
-    assertScope(scope);
+    assertScope(scope, agent);
     const refreshed = await listing.refetch();
     if (refreshed.error) throw refreshed.error;
-    assertScope(scope);
+    assertScope(scope, agent);
   };
   const notify = (kind: "success" | "warning" | "error", message: string) => {
     host.notify({ kind, message });
@@ -317,6 +328,13 @@ export function WorktreeView({
       }
     })();
   }, [ready, data, data?.fetchedAt, data?.prsAt]);
+  useEffect(() => {
+    failures.current = 0;
+    setAuthenticationRequired(
+      authenticationFailure(client.getQueryState(queryKey)?.error),
+    );
+    setUnavailableAgent(null);
+  }, [agent]);
   const run = (
     id: string | null,
     action: () => Promise<void>,
@@ -331,12 +349,21 @@ export function WorktreeView({
         await action();
       } catch (failure) {
         const signedOut = authenticationFailure(failure);
+        const missing = pluginUnavailable(failure);
         if (signedOut) setAuthenticationRequired(true);
-        else notify("error", message(failure));
+        else if (missing) {
+          setUnavailableAgent(agent);
+          notify(
+            "warning",
+            agent === serving
+              ? `Timber is not installed for the ${serving} agent.`
+              : `Timber is not installed for the ${agent} agent.`,
+          );
+        } else notify("error", message(failure));
         setPreview(null);
         if (kind === "create") setBlockedCreate(true);
         if (kind === "add") setBlockedAdd(true);
-        if (!signedOut) {
+        if (!signedOut && !missing) {
           try {
             await refresh();
           } catch {
@@ -368,7 +395,10 @@ export function WorktreeView({
 
   async function open(worktree: Worktree, announce = true) {
     check();
-    const profile = host.state.profile.get();
+    // Hermes 1.0 scopes ctx.rest to the agent the plugin is used for; the
+    // listing this row came from was served by that same agent, so its
+    // Projects and sessions are the ones to use.
+    const profile = agent;
     try {
       const sessions = parseSessions(
         await context.rest<unknown>(
@@ -1022,13 +1052,22 @@ export function WorktreeView({
             Cached results are stale and actions are disabled.
           </p>
         )}
-        {listing.isError && !authenticationRequired && (
-          <p role="alert">
-            {data ? "Cached results are stale. " : "Cannot load Timber. "}
-            {message(listing.error)} Actions are disabled until a successful
-            refresh.
+        {unavailableAgent === agent && (
+          <p role="status">
+            {agent === serving
+              ? `Timber is not installed for the ${serving} agent. Install it from Capabilities → Plugins, then select Refresh.`
+              : `Timber is not installed for the ${agent} agent. Open a chat in ${serving}, or install Timber for ${agent}, then select Refresh.`}
           </p>
         )}
+        {listing.isError &&
+          !authenticationRequired &&
+          unavailableAgent !== agent && (
+            <p role="alert">
+              {data ? "Cached results are stale. " : "Cannot load Timber. "}
+              {message(listing.error)} Actions are disabled until a successful
+              refresh.
+            </p>
+          )}
         {(blockedAdd || blockedCreate) && !authenticationRequired && (
           <p role="status">
             The last attempt may have partially completed. Review the listing,
@@ -1043,6 +1082,11 @@ export function WorktreeView({
               </p>
             ))}
           </div>
+        ) : null}
+        {data?.prsError ? (
+          <p role="status" style={muted}>
+            Pull request state is unavailable: {data.prsError}
+          </p>
         ) : null}
         {adding && (
           <form
@@ -1312,7 +1356,10 @@ export function WorktreeView({
             const canRebase =
               worktree.clean && !worktree.statusError && behind > 0;
             const statePending =
-              !prsLoaded && !worktree.statusError && !worktree.merged;
+              !prsLoaded &&
+              !data?.prsError &&
+              !worktree.statusError &&
+              !worktree.merged;
             const rebaseHint =
               !worktree.clean || worktree.statusError
                 ? "Rebase requires a clean worktree; commit or stash changes first"

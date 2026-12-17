@@ -10,7 +10,7 @@ import {
 import type { PluginContext } from "@hermes/plugin-sdk";
 import { message, parseState, parseTodoList } from "./contracts";
 import type { TodoList } from "./contracts";
-import { authenticationFailure, pollDelay } from "./polling";
+import { authenticationFailure, pluginUnavailable, pollDelay } from "./polling";
 import { assertScope } from "./scope";
 
 const stackStyle: CSSProperties = {
@@ -37,41 +37,50 @@ const selectStyle: CSSProperties = {
 export function TodoView({
   context,
   scope,
+  agent,
+  serving,
   online,
   cwd,
   surface,
 }: {
   context: PluginContext;
   scope: string;
+  agent: string;
+  serving: string;
   online: boolean;
   cwd: string;
   surface: "panel" | "page";
 }) {
   const client = useQueryClient();
-  const listingKey = ["hermes-timber", scope, "state"] as const;
+  const listingKey = ["hermes-timber", scope, agent, "state"] as const;
   const failures = useRef(0);
   const [authenticationRequired, setAuthenticationRequired] = useState(() =>
     authenticationFailure(client.getQueryState(listingKey)?.error),
   );
+  const [unavailableAgent, setUnavailableAgent] = useState<string | null>(null);
   const listing = useQuery({
     queryKey: listingKey,
     queryFn: async () => {
-      assertScope(scope);
+      assertScope(scope, agent);
       try {
         const result = parseState(await context.rest<unknown>("/state"));
-        assertScope(scope);
+        assertScope(scope, agent);
         failures.current = 0;
         setAuthenticationRequired(false);
+        setUnavailableAgent(null);
         return result;
       } catch (failure) {
         failures.current += 1;
         if (authenticationFailure(failure)) setAuthenticationRequired(true);
+        if (pluginUnavailable(failure)) setUnavailableAgent(agent);
         throw failure;
       }
     },
-    enabled: online && !authenticationRequired,
+    enabled: online && !authenticationRequired && unavailableAgent !== agent,
     refetchInterval: () =>
-      authenticationRequired ? false : pollDelay(failures.current),
+      authenticationRequired || unavailableAgent === agent
+        ? false
+        : pollDelay(failures.current),
     refetchOnWindowFocus: false,
     refetchOnReconnect: false,
     retry: false,
@@ -105,6 +114,7 @@ export function TodoView({
     ? ([
         "hermes-timber",
         scope,
+        agent,
         "todo",
         current.repo,
         current.name,
@@ -112,10 +122,10 @@ export function TodoView({
       ] as const)
     : null;
   const todos = useQuery({
-    queryKey: todoKey ?? ["hermes-timber", scope, "todo", "none"],
+    queryKey: todoKey ?? ["hermes-timber", scope, agent, "todo", "none"],
     queryFn: async () => {
       if (!current) throw new Error("No worktree selected.");
-      assertScope(scope);
+      assertScope(scope, agent);
       const query = new URLSearchParams({
         repo: current.repo,
         name: current.name,
@@ -124,16 +134,28 @@ export function TodoView({
       const result = parseTodoList(
         await context.rest<unknown>(`/todo?${query.toString()}`),
       );
-      assertScope(scope);
+      assertScope(scope, agent);
       return result;
     },
-    enabled: online && !authenticationRequired && current !== undefined,
+    enabled:
+      online &&
+      !authenticationRequired &&
+      unavailableAgent !== agent &&
+      current !== undefined,
     refetchInterval: 15_000,
     refetchOnWindowFocus: false,
     refetchOnReconnect: false,
     retry: false,
   });
   const list = todos.data;
+
+  useEffect(() => {
+    failures.current = 0;
+    setAuthenticationRequired(
+      authenticationFailure(client.getQueryState(listingKey)?.error),
+    );
+    setUnavailableAgent(null);
+  }, [agent]);
 
   useEffect(
     () => () => {
@@ -150,7 +172,7 @@ export function TodoView({
     setBusy(true);
     setError(null);
     try {
-      assertScope(scope);
+      assertScope(scope, agent);
       const answer = parseTodoList(
         await context.rest<unknown>(route, {
           method: "POST",
@@ -162,7 +184,7 @@ export function TodoView({
           },
         }),
       );
-      assertScope(scope);
+      assertScope(scope, agent);
       if (todoKey) client.setQueryData(todoKey, answer);
       return answer;
     } catch (failure) {
@@ -211,6 +233,16 @@ export function TodoView({
   const done = list?.summary.complete ?? 0;
   const total = (list?.summary.complete ?? 0) + (list?.summary.incomplete ?? 0);
 
+  if (unavailableAgent === agent)
+    return (
+      <section aria-label="Timber TODOs" style={{ ...stackStyle, padding: 12 }}>
+        <p role="status">
+          {agent === serving
+            ? `Timber is not installed for the ${serving} agent. Install it from Capabilities → Plugins, then select Refresh.`
+            : `Timber is not installed for the ${agent} agent. Open a chat in ${serving}, or install Timber for ${agent}, then select Refresh.`}
+        </p>
+      </section>
+    );
   if (listing.isPending && online && !listing.data)
     return (
       <section aria-label="Timber TODOs" style={{ ...stackStyle, padding: 12 }}>

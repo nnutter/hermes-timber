@@ -62,7 +62,9 @@ function parseState(value) {
     fetchedAt: typeof value.fetchedAt === "number" ? value.fetchedAt : null,
     fetchError: typeof value.fetchError === "string" ? value.fetchError : null,
     prs: parsePrs(value.prs),
-    prsAt: typeof value.prsAt === "number" ? value.prsAt : null
+    prsAt: typeof value.prsAt === "number" ? value.prsAt : null,
+    prsError: typeof value.prsError === "string" ? value.prsError : null,
+    prsAttemptedAt: typeof value.prsAttemptedAt === "number" ? value.prsAttemptedAt : null
   };
 }
 function parsePreview(value) {
@@ -142,24 +144,32 @@ function message(error) {
 // ui/scope.ts
 import { useSyncExternalStore } from "react";
 import { gatewayActivationEpoch, host } from "@hermes/plugin-sdk";
+function servingAgent() {
+  return (host.state.gatewayProfile ?? host.state.profile).get();
+}
 function scopeKey() {
   return JSON.stringify([
     gatewayActivationEpoch(),
     host.state.connectionId.get(),
-    host.state.profile.get()
+    servingAgent()
   ]);
+}
+function requestAgent() {
+  return host.state.profile.get();
 }
 function snapshot() {
   return JSON.stringify([
     scopeKey(),
     host.state.gateway.get(),
-    host.state.cwd.get()
+    host.state.cwd.get(),
+    requestAgent()
   ]);
 }
 function subscribe(changed) {
   const disposers = [
-    host.state.profile.listen(changed),
     host.state.connectionId.listen(changed),
+    host.state.profile.listen(changed),
+    ...host.state.gatewayProfile ? [host.state.gatewayProfile.listen(changed)] : [],
     host.state.gateway.listen(changed),
     host.state.cwd.listen(changed),
     host.onEvent("*", changed)
@@ -170,12 +180,18 @@ function useScope() {
   const value = JSON.parse(
     useSyncExternalStore(subscribe, snapshot, snapshot)
   );
-  return { key: value[0], online: value[1] === "open", cwd: value[2] };
+  return {
+    key: value[0],
+    online: value[1] === "open",
+    cwd: value[2],
+    agent: value[3],
+    serving: servingAgent()
+  };
 }
-function assertScope(key) {
-  if (scopeKey() !== key || host.state.gateway.get() !== "open") {
+function assertScope(key, agent) {
+  if (scopeKey() !== key || requestAgent() !== agent || host.state.gateway.get() !== "open") {
     throw new Error(
-      "The gateway changed or is offline. Refresh Timber before continuing."
+      "The gateway or agent changed, or the gateway is offline. Refresh Timber before continuing."
     );
   }
 }
@@ -205,9 +221,18 @@ function authenticationFailure(error) {
     if (status === 401 || status === 403) return true;
   }
   const text = error instanceof Error ? error.message : String(error ?? "");
-  return /\b(?:401|403)(?=[:\s]|$)|\bno_cookie\b|\bunauthenticated\b|silent sign-in for this gateway failed|OAuth session partition is unavailable/i.test(
+  return /\b(?:401|403)(?=[: \t]|$)|\bno_cookie\b|\bunauthenticated\b|silent sign-in for this gateway failed|OAuth session partition is unavailable/i.test(
     text
   );
+}
+function pluginUnavailable(error) {
+  let text = error instanceof Error ? error.message : String(error ?? "");
+  if (record(error)) {
+    const status = error.status ?? error.statusCode;
+    if (status === 404 && /plugin not found/i.test(text)) return true;
+    if (typeof error.detail === "string") text += ` ${error.detail}`;
+  }
+  return /\b404\b.*plugin not found|plugin not found/i.test(text);
 }
 
 // ui/todos.tsx
@@ -235,34 +260,39 @@ var selectStyle = {
 function TodoView({
   context,
   scope,
+  agent,
+  serving,
   online,
   cwd,
   surface
 }) {
   const client = useQueryClient();
-  const listingKey = ["hermes-timber", scope, "state"];
+  const listingKey = ["hermes-timber", scope, agent, "state"];
   const failures = useRef(0);
   const [authenticationRequired, setAuthenticationRequired] = useState(
     () => authenticationFailure(client.getQueryState(listingKey)?.error)
   );
+  const [unavailableAgent, setUnavailableAgent] = useState(null);
   const listing = useQuery({
     queryKey: listingKey,
     queryFn: async () => {
-      assertScope(scope);
+      assertScope(scope, agent);
       try {
         const result = parseState(await context.rest("/state"));
-        assertScope(scope);
+        assertScope(scope, agent);
         failures.current = 0;
         setAuthenticationRequired(false);
+        setUnavailableAgent(null);
         return result;
       } catch (failure) {
         failures.current += 1;
         if (authenticationFailure(failure)) setAuthenticationRequired(true);
+        if (pluginUnavailable(failure)) setUnavailableAgent(agent);
         throw failure;
       }
     },
-    enabled: online && !authenticationRequired,
-    refetchInterval: () => authenticationRequired ? false : pollDelay(failures.current),
+    enabled: online && !authenticationRequired && unavailableAgent !== agent,
+    refetchInterval: () => authenticationRequired || unavailableAgent === agent ? false : pollDelay(failures.current),
     refetchOnWindowFocus: false,
     refetchOnReconnect: false,
     retry: false,
@@ -285,16 +315,17 @@ function TodoView({
   const todoKey = current ? [
     "hermes-timber",
     scope,
+    agent,
     "todo",
     current.repo,
     current.name,
     todoScope
   ] : null;
   const todos = useQuery({
-    queryKey: todoKey ?? ["hermes-timber", scope, "todo", "none"],
+    queryKey: todoKey ?? ["hermes-timber", scope, agent, "todo", "none"],
     queryFn: async () => {
       if (!current) throw new Error("No worktree selected.");
-      assertScope(scope);
+      assertScope(scope, agent);
       const query = new URLSearchParams({
         repo: current.repo,
         name: current.name,
@@ -303,16 +334,23 @@ function TodoView({
       const result = parseTodoList(
         await context.rest(`/todo?${query.toString()}`)
       );
-      assertScope(scope);
+      assertScope(scope, agent);
       return result;
     },
-    enabled: online && !authenticationRequired && current !== void 0,
+    enabled: online && !authenticationRequired && unavailableAgent !== agent && current !== void 0,
     refetchInterval: 15e3,
     refetchOnWindowFocus: false,
     refetchOnReconnect: false,
     retry: false
   });
   const list = todos.data;
+  useEffect(() => {
+    failures.current = 0;
+    setAuthenticationRequired(
+      authenticationFailure(client.getQueryState(listingKey)?.error)
+    );
+    setUnavailableAgent(null);
+  }, [agent]);
   useEffect(
     () => () => {
       if (armedTimer.current !== null) clearTimeout(armedTimer.current);
@@ -324,7 +362,7 @@ function TodoView({
     setBusy(true);
     setError(null);
     try {
-      assertScope(scope);
+      assertScope(scope, agent);
       const answer = parseTodoList(
         await context.rest(route, {
           method: "POST",
@@ -336,7 +374,7 @@ function TodoView({
           }
         })
       );
-      assertScope(scope);
+      assertScope(scope, agent);
       if (todoKey) client.setQueryData(todoKey, answer);
       return answer;
     } catch (failure) {
@@ -380,6 +418,8 @@ function TodoView({
   }
   const done = list?.summary.complete ?? 0;
   const total = (list?.summary.complete ?? 0) + (list?.summary.incomplete ?? 0);
+  if (unavailableAgent === agent)
+    return /* @__PURE__ */ jsx("section", { "aria-label": "Timber TODOs", style: { ...stackStyle, padding: 12 }, children: /* @__PURE__ */ jsx("p", { role: "status", children: agent === serving ? `Timber is not installed for the ${serving} agent. Install it from Capabilities \u2192 Plugins, then select Refresh.` : `Timber is not installed for the ${agent} agent. Open a chat in ${serving}, or install Timber for ${agent}, then select Refresh.` }) });
   if (listing.isPending && online && !listing.data)
     return /* @__PURE__ */ jsx("section", { "aria-label": "Timber TODOs", style: { ...stackStyle, padding: 12 }, children: /* @__PURE__ */ jsx("p", { role: "status", children: "Loading TODOs\u2026" }) });
   if (listing.isError && !listing.data)
@@ -831,34 +871,39 @@ var SORT_MODES = [
 function WorktreeView({
   context,
   scope,
+  agent,
+  serving,
   online,
   cwd,
   surface
 }) {
   const client = useQueryClient2();
-  const queryKey = ["hermes-timber", scope, "state"];
+  const queryKey = ["hermes-timber", scope, agent, "state"];
   const failures = useRef2(0);
   const [authenticationRequired, setAuthenticationRequired] = useState2(
     () => authenticationFailure(client.getQueryState(queryKey)?.error)
   );
+  const [unavailableAgent, setUnavailableAgent] = useState2(null);
   const listing = useQuery2({
     queryKey,
     queryFn: async () => {
-      assertScope(scope);
+      assertScope(scope, agent);
       try {
         const result = parseState(await context.rest("/state"));
-        assertScope(scope);
+        assertScope(scope, agent);
         failures.current = 0;
         setAuthenticationRequired(false);
+        setUnavailableAgent(null);
         return result;
       } catch (failure) {
         failures.current += 1;
         if (authenticationFailure(failure)) setAuthenticationRequired(true);
+        if (pluginUnavailable(failure)) setUnavailableAgent(agent);
         throw failure;
       }
     },
-    enabled: online && !authenticationRequired,
-    refetchInterval: () => authenticationRequired ? false : pollDelay(failures.current),
+    enabled: online && !authenticationRequired && unavailableAgent !== agent,
+    refetchInterval: () => authenticationRequired || unavailableAgent === agent ? false : pollDelay(failures.current),
     refetchOnWindowFocus: false,
     refetchOnReconnect: false,
     retry: false,
@@ -949,7 +994,7 @@ function WorktreeView({
   );
   const disabled = !ready || toolbarBusy || collecting;
   const check = () => {
-    assertScope(scope);
+    assertScope(scope, agent);
     if (authenticationRequired || client.getQueryState(queryKey)?.status !== "success") {
       throw new Error(
         "The listing is stale. Refresh Timber before continuing."
@@ -966,10 +1011,10 @@ function WorktreeView({
     return response;
   };
   const refresh = async () => {
-    assertScope(scope);
+    assertScope(scope, agent);
     const refreshed = await listing.refetch();
     if (refreshed.error) throw refreshed.error;
-    assertScope(scope);
+    assertScope(scope, agent);
   };
   const notify = (kind, message2) => {
     host2.notify({ kind, message: message2 });
@@ -999,6 +1044,13 @@ function WorktreeView({
       }
     })();
   }, [ready, data, data?.fetchedAt, data?.prsAt]);
+  useEffect2(() => {
+    failures.current = 0;
+    setAuthenticationRequired(
+      authenticationFailure(client.getQueryState(queryKey)?.error)
+    );
+    setUnavailableAgent(null);
+  }, [agent]);
   const run = (id, action, kind = null) => {
     if (id !== null && runningRef.current.has(id)) return;
     if (kind === "create" && blockedCreate || kind === "add" && blockedAdd)
@@ -1009,12 +1061,19 @@ function WorktreeView({
         await action();
       } catch (failure) {
         const signedOut = authenticationFailure(failure);
+        const missing = pluginUnavailable(failure);
         if (signedOut) setAuthenticationRequired(true);
-        else notify("error", message(failure));
+        else if (missing) {
+          setUnavailableAgent(agent);
+          notify(
+            "warning",
+            agent === serving ? `Timber is not installed for the ${serving} agent.` : `Timber is not installed for the ${agent} agent.`
+          );
+        } else notify("error", message(failure));
         setPreview(null);
         if (kind === "create") setBlockedCreate(true);
         if (kind === "add") setBlockedAdd(true);
-        if (!signedOut) {
+        if (!signedOut && !missing) {
           try {
             await refresh();
           } catch {
@@ -1043,7 +1102,7 @@ function WorktreeView({
   };
   async function open(worktree, announce = true) {
     check();
-    const profile = host2.state.profile.get();
+    const profile = agent;
     try {
       const sessions = parseSessions(
         await context.rest(
@@ -1634,13 +1693,18 @@ function WorktreeView({
               listing.isPending && online && /* @__PURE__ */ jsx2("p", { role: "status", children: "Loading worktrees\u2026" }),
               collecting && /* @__PURE__ */ jsx2("p", { role: "status", children: "Collecting worktree and pull request state\u2026" }),
               authenticationRequired && /* @__PURE__ */ jsx2("p", { role: "alert", children: "Gateway sign-in or permission is required. Automatic requests are paused. Sign in through Hermes Connections, then select Refresh. Cached results are stale and actions are disabled." }),
-              listing.isError && !authenticationRequired && /* @__PURE__ */ jsxs2("p", { role: "alert", children: [
+              unavailableAgent === agent && /* @__PURE__ */ jsx2("p", { role: "status", children: agent === serving ? `Timber is not installed for the ${serving} agent. Install it from Capabilities \u2192 Plugins, then select Refresh.` : `Timber is not installed for the ${agent} agent. Open a chat in ${serving}, or install Timber for ${agent}, then select Refresh.` }),
+              listing.isError && !authenticationRequired && unavailableAgent !== agent && /* @__PURE__ */ jsxs2("p", { role: "alert", children: [
                 data ? "Cached results are stale. " : "Cannot load Timber. ",
                 message(listing.error),
                 " Actions are disabled until a successful refresh."
               ] }),
               (blockedAdd || blockedCreate) && !authenticationRequired && /* @__PURE__ */ jsx2("p", { role: "status", children: "The last attempt may have partially completed. Review the listing, then use Refresh before retrying." }),
               data?.warnings.length ? /* @__PURE__ */ jsx2("div", { "aria-label": "Backend warnings", children: data.warnings.map((text, index) => /* @__PURE__ */ jsx2("p", { style: muted2, children: text }, index)) }) : null,
+              data?.prsError ? /* @__PURE__ */ jsxs2("p", { role: "status", style: muted2, children: [
+                "Pull request state is unavailable: ",
+                data.prsError
+              ] }) : null,
               adding && /* @__PURE__ */ jsxs2(
                 "form",
                 {
@@ -1924,7 +1988,7 @@ function WorktreeView({
                     const color = actionColor(action, worktree, pr?.checks);
                     const behind = worktree.behind ?? 0;
                     const canRebase = worktree.clean && !worktree.statusError && behind > 0;
-                    const statePending = !prsLoaded && !worktree.statusError && !worktree.merged;
+                    const statePending = !prsLoaded && !data?.prsError && !worktree.statusError && !worktree.merged;
                     const rebaseHint = !worktree.clean || worktree.statusError ? "Rebase requires a clean worktree; commit or stash changes first" : `Rebase ${behind} commit${behind === 1 ? "" : "s"} onto ${worktree.upstream ?? "upstream"}; conflicts are aborted`;
                     return /* @__PURE__ */ jsxs2(
                       "li",
@@ -2541,6 +2605,8 @@ function TimberPage({ context }) {
     {
       context,
       scope: scope.key,
+      agent: scope.agent,
+      serving: scope.serving,
       online: scope.online,
       cwd: scope.cwd,
       surface: "page"
@@ -2555,6 +2621,8 @@ function TimberTodosPage({ context }) {
     {
       context,
       scope: scope.key,
+      agent: scope.agent,
+      serving: scope.serving,
       online: scope.online,
       cwd: scope.cwd,
       surface: "page"
@@ -2572,6 +2640,8 @@ function TimberPanel({ context }) {
     {
       context,
       scope: scope.key,
+      agent: scope.agent,
+      serving: scope.serving,
       online: scope.online,
       cwd: scope.cwd,
       surface: "panel"
@@ -2586,6 +2656,8 @@ function TimberTodosPanel({ context }) {
     {
       context,
       scope: scope.key,
+      agent: scope.agent,
+      serving: scope.serving,
       online: scope.online,
       cwd: scope.cwd,
       surface: "panel"
@@ -2609,8 +2681,9 @@ var plugin = {
       run: () => {
         if (syncing) return;
         const scope = scopeKey();
+        const agent = requestAgent();
         try {
-          assertScope(scope);
+          assertScope(scope, agent);
         } catch (error) {
           host3.notify({ kind: "error", message: message(error) });
           return;
@@ -2622,23 +2695,28 @@ var plugin = {
               method: "POST",
               body: {}
             });
-            assertScope(scope);
+            assertScope(scope, agent);
             const warnings = responseWarnings(result);
             await queryClient.invalidateQueries({
-              queryKey: ["hermes-timber", scope, "state"],
+              queryKey: ["hermes-timber", scope, agent, "state"],
               exact: true
             });
-            assertScope(scope);
+            assertScope(scope, agent);
             host3.notify({
               kind: warnings.length ? "warning" : "success",
               message: warnings.length ? warnings.join("\n") : "Projects synced."
             });
           } catch (error) {
-            if (scopeKey() === scope && host3.state.gateway.get() === "open")
-              host3.notify({
-                kind: "error",
-                message: `Project sync failed: ${message(error)}`
-              });
+            if (scopeKey() === scope && requestAgent() === agent && host3.state.gateway.get() === "open")
+              host3.notify(
+                pluginUnavailable(error) ? {
+                  kind: "warning",
+                  message: `Timber is not installed for the ${agent} agent.`
+                } : {
+                  kind: "error",
+                  message: `Project sync failed: ${message(error)}`
+                }
+              );
           } finally {
             syncing = false;
           }

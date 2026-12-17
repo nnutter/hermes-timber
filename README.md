@@ -78,7 +78,11 @@ Configuration uses environment variables:
 ## Install on the correct machines
 
 Build the plugin before installation.
-The gateway needs Git and Timber on its service `PATH`.
+The gateway needs Git on its service `PATH`.
+The backend runs `timber` with an explicit executable: `TIMBER_BIN` when set, else the gateway's `PATH`, else a mise (`~/.local/share/mise/installs/github-nnutter-timber/*/timber`) or Homebrew (`/opt/homebrew/bin`, `/usr/local/bin`) install.
+A login shell's mise shims are not on a systemd or launchd service `PATH`, so the fallback exists for gateways that were never given one.
+Pull request state needs the GitHub CLI (`gh`), which the backend resolves the same way: `GH_BIN`, then the gateway's `PATH`, then the mise (`~/.local/share/mise/installs/gh/*/*/bin/gh`) or Homebrew install.
+Without it the worktree list reports PR state as unavailable and hides PR actions instead of leaving rows loading.
 The backend uses FastAPI and Pydantic supplied by Hermes, with no additional runtime dependencies.
 
 For a local development installation, link this checkout into the active Hermes home's `plugins/hermes-timber` directory.
@@ -90,6 +94,10 @@ Use **Rescan** if the package does not appear.
 For a remote gateway, install the backend on the gateway and the Desktop component on the computer running Hermes Desktop.
 A link on the gateway does not install UI files on a remote Desktop computer.
 The panel sends Timber operations through `ctx.rest`, so paths belong to the connected gateway.
+
+Hermes 1.0 runs a unified package's agent half per agent and loads its desktop half once, app-wide.
+Install the package in every agent whose chats should be able to use the pane, and keep one Desktop copy on the computer running Hermes Desktop.
+When chat focus is on an agent without the package, the pane names that agent and pauses instead of reading another agent's backend.
 
 To create a runtime-only archive, run:
 
@@ -150,6 +158,8 @@ Read failures back off to 30, 60, 120, 240, and then 300 seconds, with the delay
 HTTP 401 or 403 and recognized sign-in failures pause automatic requests instead of retrying.
 Sign in through Hermes Connections, then select **Refresh** to resume reads.
 A WebSocket reconnect alone does not clear this pause because REST and WebSocket authentication can differ.
+Hermes 1.0 scopes plugin REST to the agent the plugin is used for.
+When that agent's home does not have the plugin installed, the pane says so and pauses automatic requests instead of treating the 404 as a sign-in failure.
 Mutations never retry automatically, including after sign-in.
 
 The open button reuses the newest session already in the worktree's folder and creates one only when the folder has none.
@@ -195,10 +205,15 @@ Plugin ownership state belongs under the active profile's `plugin-data/hermes-ti
 The backend targets POSIX gateways because its mutation lock uses `fcntl.flock`.
 Windows gateways are not supported.
 The UI uses a narrow local declaration of the Hermes Desktop SDK contracts it consumes.
-The backend uses `hermes_cli.projects_db`, which is an internal Hermes API rather than a versioned plugin API.
-Hermes' catalog validator warns about that import, so verify compatibility after Hermes updates.
+The backend uses `hermes_cli.projects_db` and reads `$HERMES_HOME/state.db` sessions; both are internal Hermes APIs rather than versioned plugin APIs.
+Hermes' catalog validator warns about that, so re-check both after a Hermes update; `typings/` records the consumed surface.
 
-The initial checks include Python lint and `ty`, strict TypeScript, backend integration tests, and React component tests.
+Hermes 1.0 scopes `ctx.rest` and `ctx.socket` to the agent the plugin is being used for (the focused chat's owner), while a unified package's desktop half stays app-level.
+The pane therefore keys its gateway identity on `host.state.gatewayProfile`, the connection, and the activation epoch, so moving chat focus to another agent does not remount the pane or discard its state.
+Session lookups and creates use the agent that served the listing, and an agent whose home lacks the plugin shows an in-pane notice with the agent names.
+`host.state.gatewayProfile` is feature-detected; a pre-1.0 Desktop falls back to `host.state.profile`.
+
+The checks include Python lint and `ty`, strict TypeScript, backend integration tests, and React component tests.
 A runtime-only package also passed Hermes Plugin Doctor and a create, sync, preview, and remove smoke test in the installed Hermes interpreter.
 Those checks do not verify rendering or chat navigation inside a running Desktop app.
 No live plugin installation or Project migration is part of those tests.

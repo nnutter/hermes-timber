@@ -10,6 +10,7 @@ import json
 import os
 import re
 import secrets
+import shutil
 import socket
 import sqlite3
 import subprocess
@@ -67,6 +68,8 @@ class State(BaseModel):
 	fetchError: str | None = None
 	prs: dict[str, PrEntry] = {}
 	prsAt: float | None = None
+	prsError: str | None = None
+	prsAttemptedAt: float | None = None
 
 
 class Empty(BaseModel):
@@ -337,9 +340,74 @@ def locked() -> Generator[sqlite3.Connection]:
 				db.commit()
 
 
+def external_binary(name: str, override_env: str, candidates: list[Path]) -> str | None:
+	"""An executable for this gateway's service environment.
+
+	Systemd/launchd services start with a PATH that omits mise's shims and
+	Homebrew's bin, so a tool that works in a login shell can be invisible to
+	the gateway. Prefer an explicit override, then PATH, then the install
+	locations this plugin is developed and run from.
+	"""
+	override = os.environ.get(override_env, "").strip()
+	if override:
+		return override
+	found = shutil.which(name)
+	if found is not None:
+		return found
+	for candidate in candidates:
+		if candidate.is_file() and os.access(candidate, os.X_OK):
+			return str(candidate)
+	return None
+
+
+def timber_binary() -> str | None:
+	home = Path.home()
+	installs = home / ".local/share/mise/installs/github-nnutter-timber"
+	return external_binary(
+		"timber",
+		"TIMBER_BIN",
+		[
+			installs / "latest" / "timber",
+			*sorted(installs.glob("*/timber"), reverse=True),
+			home / ".local/share/mise/shims/timber",
+			Path("/opt/homebrew/bin/timber"),
+			Path("/usr/local/bin/timber"),
+		],
+	)
+
+
+def gh_binary() -> str | None:
+	home = Path.home()
+	installs = home / ".local/share/mise/installs/gh"
+	return external_binary(
+		"gh",
+		"GH_BIN",
+		[
+			*sorted(installs.glob("*/*/bin/gh"), reverse=True),
+			home / ".local/share/mise/shims/gh",
+			Path("/opt/homebrew/bin/gh"),
+			Path("/usr/local/bin/gh"),
+		],
+	)
+
+
 def run(
 	argv: list[str], cwd: Path | None = None, timeout: int = COMMAND_TIMEOUT
 ) -> subprocess.CompletedProcess[str]:
+	if argv and argv[0] in {"timber", "gh"}:
+		name = argv[0]
+		binary = timber_binary() if name == "timber" else gh_binary()
+		if binary is None:
+			label = "Timber" if name == "timber" else "The GitHub CLI (gh)"
+			override = "TIMBER_BIN" if name == "timber" else "GH_BIN"
+			raise HTTPException(
+				502,
+				f"{label} is not available to the gateway: `{name}` is not on its "
+				f"PATH (mise shims are not), {override} is unset, and no "
+				"mise/Homebrew install was found. Install it for the gateway "
+				f"service or set {override}.",
+			)
+		argv = [binary, *argv[1:]]
 	try:
 		return subprocess.run(
 			argv,
@@ -416,6 +484,8 @@ PR_STACK_QUERY = """query ($owner: String!, $name: String!, $number: Int!) {
 
 _pr_cache: dict[str, PrEntry] = {}
 _pr_cache_at: float | None = None
+_pr_cache_error: str | None = None
+_pr_cache_attempt_at: float | None = None
 _pr_cache_stale = True
 _pr_refreshing = False
 _pr_lock = threading.Lock()
@@ -928,19 +998,27 @@ def refresh_worktree_state(repo: str, name: str) -> WorktreeState | None:
 
 
 def refresh_pr_cache() -> None:
-	global _pr_refreshing
+	global _pr_refreshing, _pr_cache_error, _pr_cache_attempt_at
 	with _pr_lock:
 		if _pr_refreshing:
 			return
 		_pr_refreshing = True
+	error: str | None = None
 	try:
 		read_pr_entries()
-	except (HTTPException, OSError, sqlite3.Error):
+	except (HTTPException, OSError, sqlite3.Error) as exc:
 		# A failed pass keeps the cache it had; the next state read tries again.
-		pass
+		detail = str(getattr(exc, "detail", exc))
+		error = (
+			"The gateway cannot find the GitHub CLI (gh); pull request state is unavailable."
+			if "gh" in detail and "No such file or directory" in detail
+			else detail
+		)
 	finally:
 		with _pr_lock:
 			_pr_refreshing = False
+			_pr_cache_attempt_at = time.time()
+			_pr_cache_error = error
 
 
 def trigger_pr_refresh() -> None:
@@ -953,9 +1031,9 @@ def trigger_pr_refresh() -> None:
 	threading.Thread(target=refresh_pr_cache, daemon=True).start()
 
 
-def pr_cache_snapshot() -> tuple[dict[str, PrEntry], float | None]:
+def pr_cache_snapshot() -> tuple[dict[str, PrEntry], float | None, str | None, float | None]:
 	with _pr_lock:
-		return dict(_pr_cache), _pr_cache_at
+		return dict(_pr_cache), _pr_cache_at, _pr_cache_error, _pr_cache_attempt_at
 
 
 def fetch_all_repos() -> tuple[float, list[str]]:
@@ -1239,8 +1317,10 @@ def todo_args(repo: str, name: str, scope: Literal["worktree", "repo"]) -> list[
 	check_repo_name(repo)
 	valid_name(name)
 	argv = ["timber", "todo", f"{name}@{repo}"]
-	if scope == "repo":
-		argv.append("--repo")
+	# Timber 0.36 lists the repository by default and selects the worktree
+	# with --worktree; the older explicit --repo flag is now unknown.
+	if scope == "worktree":
+		argv.append("--worktree")
 	return argv
 
 
@@ -1288,11 +1368,11 @@ def read_todo_list(repo: str, name: str, scope: Literal["worktree", "repo"]) -> 
 	if result.returncode != 0:
 		message = cli_message(result, f"timber todo failed (exit {result.returncode})")
 		if re.search(r"unknown flag", message, re.IGNORECASE) and re.search(
-			r"repo", message, re.IGNORECASE
+			r"worktree", message, re.IGNORECASE
 		):
 			raise HTTPException(
 				422,
-				"Repository TODOs need timber 0.22.0 or newer; upgrade timber, then refresh.",
+				"Worktree TODOs need a newer Timber release; upgrade timber, then refresh.",
 			)
 		raise HTTPException(502, message)
 	return parse_todo_list(scope, result.stdout)
@@ -1522,7 +1602,7 @@ def get_state() -> State:
 	items = listing()
 	trigger_pr_refresh()
 	ensure_background_tasks()
-	prs, prs_at = pr_cache_snapshot()
+	prs, prs_at, prs_error, prs_attempted_at = pr_cache_snapshot()
 	with _fetch_lock:
 		fetched_at = _fetch_at
 		fetch_error = _fetch_error
@@ -1538,6 +1618,8 @@ def get_state() -> State:
 		fetchError=fetch_error,
 		prs=prs,
 		prsAt=prs_at * 1000 if prs_at is not None else None,
+		prsError=prs_error,
+		prsAttemptedAt=prs_attempted_at * 1000 if prs_attempted_at is not None else None,
 	)
 
 
