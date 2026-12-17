@@ -12,6 +12,7 @@ export const host = {
   state: {
     connectionId: atom<string | null>("local"),
     profile: atom("default"),
+    gatewayProfile: atom("default"),
     gateway: atom("open"),
     cwd: atom(""),
     focusedStoredSessionId: atom<string | null>(null),
@@ -45,12 +46,19 @@ export function switchScope(connection: string, profile = "default") {
   epoch++;
   host.state.connectionId.set(connection);
   host.state.profile.set(profile);
+  host.state.gatewayProfile.set(profile);
+  listeners.forEach((listener) => listener());
+}
+/** Move chat focus to another agent on the same gateway (Hermes 1.0 semantics). */
+export function switchAgent(agent: string) {
+  host.state.profile.set(agent);
   listeners.forEach((listener) => listener());
 }
 export function resetHost() {
   epoch++;
   host.state.connectionId.set("local");
   host.state.profile.set("default");
+  host.state.gatewayProfile.set("default");
   host.state.gateway.set("open");
   host.state.cwd.set("");
   host.request.mockReset();
