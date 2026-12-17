@@ -15,7 +15,7 @@ from dataclasses import dataclass
 from pathlib import Path
 
 import pytest
-from fastapi import FastAPI
+from fastapi import FastAPI, HTTPException
 from fastapi.testclient import TestClient
 
 HERMES_SOURCE = Path(os.environ.get("HERMES_SOURCE", Path.home() / ".hermes/hermes-agent"))
@@ -40,6 +40,11 @@ def command(*argv: str, cwd: Path) -> str:
 	)
 	assert result.returncode == 0, f"{argv}: {result.stderr}"
 	return result.stdout.strip()
+
+
+def timber_argv(argv: list[str], *rest: str) -> bool:
+	"""Whether *argv* invokes ``timber *rest``, whether or not it was resolved."""
+	return Path(argv[0]).name == "timber" and argv[1 : 1 + len(rest)] == list(rest)
 
 
 @dataclass(frozen=True)
@@ -432,7 +437,7 @@ def test_listing_failure_does_not_prune(
 	def broken(argv: list[str], **kwargs: object) -> subprocess.CompletedProcess[str]:
 		cwd = kwargs.get("cwd")
 		assert isinstance(cwd, Path)
-		if argv[:2] == ["timber", "list"]:
+		if timber_argv(argv, "list"):
 			if failure == "timeout":
 				raise subprocess.TimeoutExpired(argv, 60)
 			return subprocess.CompletedProcess(
@@ -479,7 +484,7 @@ def test_partial_creation_is_reported_not_retried(
 			timeout=60,
 			check=False,
 		)
-		if argv[:2] == ["timber", "create"]:
+		if timber_argv(argv, "create"):
 			return subprocess.CompletedProcess(argv, 1, result.stdout, "optional setup failed")
 		return result
 
@@ -537,7 +542,7 @@ def test_remove_failure_preserves_checkout_and_membership(
 	def broken(argv: list[str], **kwargs: object) -> subprocess.CompletedProcess[str]:
 		cwd = kwargs.get("cwd")
 		assert isinstance(cwd, Path)
-		if argv[:2] == ["timber", "remove"]:
+		if timber_argv(argv, "remove"):
 			return subprocess.CompletedProcess(argv, 1, "", "fetch refused")
 		result = real_run(
 			argv,
@@ -548,7 +553,7 @@ def test_remove_failure_preserves_checkout_and_membership(
 			timeout=60,
 			check=False,
 		)
-		if failure == "status-unknown" and argv[:2] == ["timber", "list"]:
+		if failure == "status-unknown" and timber_argv(argv, "list"):
 			return subprocess.CompletedProcess(
 				argv, 0, json.dumps([wt.model_copy(update={"statusError": True}).model_dump()]), ""
 			)
@@ -633,7 +638,7 @@ def test_add_partial_failure_requires_inspection(
 		argv: list[str], cwd: Path | None = None
 	) -> subprocess.CompletedProcess[str]:
 		result = real_run(argv, cwd)
-		if argv[:3] == ["timber", "repo", "add"]:
+		if timber_argv(argv, "repo", "add"):
 			return subprocess.CompletedProcess(argv, 1, result.stdout, "failed after registration")
 		return result
 
@@ -652,3 +657,63 @@ def test_add_repository_rejects_unknown_field(sandbox: Sandbox) -> None:
 	)
 	assert response.status_code == 422
 	assert sandbox.state().repositories == ["example/demo"]
+
+
+def test_timber_binary_prefers_timber_bin(monkeypatch: pytest.MonkeyPatch) -> None:
+	monkeypatch.setenv("TIMBER_BIN", "/opt/tools/timber")
+	assert api.timber_binary() == "/opt/tools/timber"
+
+
+def test_timber_binary_uses_the_gateway_path(
+	monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+	binary = tmp_path / "bin/timber"
+	binary.parent.mkdir()
+	binary.write_text("#!/bin/sh\nexit 0\n")
+	binary.chmod(0o755)
+	monkeypatch.delenv("TIMBER_BIN", raising=False)
+	monkeypatch.setenv("PATH", str(binary.parent))
+	assert api.timber_binary() == str(binary)
+
+
+def test_timber_binary_falls_back_to_a_mise_install(
+	monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+	# The systemd/launchd PATH omits mise shims; a login-shell `timber` is invisible.
+	home = tmp_path / "home"
+	binary = home / ".local/share/mise/installs/github-nnutter-timber/0.36.0/timber"
+	binary.parent.mkdir(parents=True)
+	binary.write_text("#!/bin/sh\nexit 0\n")
+	binary.chmod(0o755)
+	empty = tmp_path / "empty"
+	empty.mkdir()
+	monkeypatch.delenv("TIMBER_BIN", raising=False)
+	monkeypatch.setenv("HOME", str(home))
+	monkeypatch.setenv("PATH", str(empty))
+	assert api.timber_binary() == str(binary)
+
+
+def test_run_resolves_timber_for_the_gateway_environment(
+	monkeypatch: pytest.MonkeyPatch,
+) -> None:
+	calls: list[list[str]] = []
+
+	def fake_run(argv: list[str], **_kwargs: object) -> subprocess.CompletedProcess[str]:
+		calls.append(argv)
+		return subprocess.CompletedProcess(argv, 0, "", "")
+
+	monkeypatch.setattr(api, "timber_binary", lambda: "/resolved/timber")
+	monkeypatch.setattr(api.subprocess, "run", fake_run)
+	api.run(["timber", "list", "--json"])
+	assert calls == [["/resolved/timber", "list", "--json"]]
+
+
+def test_missing_timber_explains_the_gateway_environment(
+	monkeypatch: pytest.MonkeyPatch,
+) -> None:
+	monkeypatch.setattr(api, "timber_binary", lambda: None)
+	with pytest.raises(HTTPException) as caught:
+		api.run(["timber", "list"])
+	assert caught.value.status_code == 502
+	assert "TIMBER_BIN" in caught.value.detail
+	assert "PATH" in caught.value.detail

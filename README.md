@@ -78,7 +78,9 @@ Configuration uses environment variables:
 ## Install on the correct machines
 
 Build the plugin before installation.
-The gateway needs Git and Timber on its service `PATH`.
+The gateway needs Git on its service `PATH`.
+The backend runs `timber` with an explicit executable: `TIMBER_BIN` when set, else the gateway's `PATH`, else a mise (`~/.local/share/mise/installs/github-nnutter-timber/*/timber`) or Homebrew (`/opt/homebrew/bin`, `/usr/local/bin`) install.
+A login shell's mise shims are not on a systemd or launchd service `PATH`, so the fallback exists for gateways that were never given one.
 The backend uses FastAPI and Pydantic supplied by Hermes, with no additional runtime dependencies.
 
 For a local development installation, link this checkout into the active Hermes home's `plugins/hermes-timber` directory.
