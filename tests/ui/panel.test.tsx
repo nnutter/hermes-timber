@@ -38,8 +38,8 @@ import type {
   TodoList,
   Worktree,
 } from "../../ui/contracts";
-import { host, os, resetHost, switchScope } from "./sdk-stub";
-import { scopeKey } from "../../ui/scope";
+import { host, os, resetHost, switchAgent, switchScope } from "./sdk-stub";
+import { requestAgent, scopeKey } from "../../ui/scope";
 
 const done: Worktree = {
   name: "done",
@@ -125,6 +125,8 @@ function mountTodo() {
         <TodoView
           context={context}
           scope={scopeKey()}
+          agent="default"
+          serving="default"
           online
           cwd={dirty.path}
           surface="panel"
@@ -933,6 +935,85 @@ describe("Timber worktrees", () => {
     });
     pending.resolve({ warnings: [] });
     await waitFor(() => expect(host.notify).not.toHaveBeenCalled());
+  });
+
+  it("keys the gateway scope by the socket agent, not chat focus", () => {
+    const before = scopeKey();
+    act(() => switchAgent("mim"));
+    expect(requestAgent()).toBe("mim");
+    expect(scopeKey()).toBe(before);
+    act(() => switchScope("other"));
+    expect(scopeKey()).not.toBe(before);
+  });
+
+  it("keeps the panel state when chat focus moves to an agent without Timber", async () => {
+    rest.mockImplementation(async () => {
+      if (host.state.profile.get() === "mim")
+        throw new Error('404: {"detail":"Plugin not found"}');
+      return state;
+    });
+    mountPanel();
+    await loaded();
+    const search = screen.getByLabelText("Find worktrees");
+    fireEvent.change(search, { target: { value: "done" } });
+    await act(async () => {
+      switchAgent("mim");
+    });
+    expect(
+      await screen.findByText(/Timber is not installed for the mim agent/),
+    ).toBeInTheDocument();
+    expect(screen.getByLabelText("Find worktrees")).toHaveValue("done");
+    expect(screen.queryByRole("alert")).not.toBeInTheDocument();
+  });
+
+  it("opens a session under the agent that served the listing", async () => {
+    rest.mockImplementation(async (path) =>
+      path.startsWith("/sessions?") ? { sessions: [] } : state,
+    );
+    host.request.mockImplementation(async (method) => {
+      if (method === "projects.set_active") return { active_id: "project-app" };
+      if (method === "session.create")
+        return { stored_session_id: "s1", info: { cwd: done.path } };
+      return null;
+    });
+    mountPanel();
+    await loaded();
+    await act(async () => {
+      switchAgent("work");
+    });
+    await loaded();
+    await userEvent.click(
+      screen.getByRole("button", { name: "Open session in done@app" }),
+    );
+    await waitFor(() =>
+      expect(host.request).toHaveBeenCalledWith(
+        "session.create",
+        expect.objectContaining({ profile: "work" }),
+      ),
+    );
+    expect(host.openSession).toHaveBeenCalledWith(
+      "s1",
+      expect.objectContaining({ profile: "work" }),
+    );
+  });
+
+  it("reports a sync on an agent without Timber as a warning, not a failure", async () => {
+    rest.mockRejectedValue(new Error('404: {"detail":"Plugin not found"}'));
+    plugin.register(context);
+    const contributions = registerMany.mock.calls[0]?.[0] ?? [];
+    const sync = contributions.find((item) => item.id === "sync-projects")
+      ?.data as PaletteContribution | undefined;
+    if (!sync) throw new Error("Missing sync command");
+    await act(async () => {
+      switchAgent("mim");
+      sync.run();
+    });
+    await waitFor(() =>
+      expect(host.notify).toHaveBeenCalledWith({
+        kind: "warning",
+        message: "Timber is not installed for the mim agent.",
+      }),
+    );
   });
 });
 

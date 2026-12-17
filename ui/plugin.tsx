@@ -16,7 +16,8 @@ import type {
 import { message, responseWarnings } from "./contracts";
 import { TimberPage, TimberTodosPage } from "./page";
 import { TimberPanel, TimberTodosPanel } from "./panel";
-import { assertScope, scopeKey } from "./scope";
+import { pluginUnavailable } from "./polling";
+import { assertScope, requestAgent, scopeKey } from "./scope";
 
 const plugin: HermesPlugin = {
   id: "hermes-timber",
@@ -32,8 +33,9 @@ const plugin: HermesPlugin = {
       run: () => {
         if (syncing) return;
         const scope = scopeKey();
+        const agent = requestAgent();
         try {
-          assertScope(scope);
+          assertScope(scope, agent);
         } catch (error) {
           host.notify({ kind: "error", message: message(error) });
           return;
@@ -45,13 +47,13 @@ const plugin: HermesPlugin = {
               method: "POST",
               body: {},
             });
-            assertScope(scope);
+            assertScope(scope, agent);
             const warnings = responseWarnings(result);
             await queryClient.invalidateQueries({
-              queryKey: ["hermes-timber", scope, "state"],
+              queryKey: ["hermes-timber", scope, agent, "state"],
               exact: true,
             });
-            assertScope(scope);
+            assertScope(scope, agent);
             host.notify({
               kind: warnings.length ? "warning" : "success",
               message: warnings.length
@@ -59,11 +61,22 @@ const plugin: HermesPlugin = {
                 : "Projects synced.",
             });
           } catch (error) {
-            if (scopeKey() === scope && host.state.gateway.get() === "open")
-              host.notify({
-                kind: "error",
-                message: `Project sync failed: ${message(error)}`,
-              });
+            if (
+              scopeKey() === scope &&
+              requestAgent() === agent &&
+              host.state.gateway.get() === "open"
+            )
+              host.notify(
+                pluginUnavailable(error)
+                  ? {
+                      kind: "warning",
+                      message: `Timber is not installed for the ${agent} agent.`,
+                    }
+                  : {
+                      kind: "error",
+                      message: `Project sync failed: ${message(error)}`,
+                    },
+              );
           } finally {
             syncing = false;
           }

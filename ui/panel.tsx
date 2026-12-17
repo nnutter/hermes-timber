@@ -10,6 +10,8 @@ export function TimberPanel({ context }: { context: PluginContext }) {
       key={JSON.stringify([scope.key, scope.online])}
       context={context}
       scope={scope.key}
+      agent={scope.agent}
+      serving={scope.serving}
       online={scope.online}
       cwd={scope.cwd}
       surface="panel"
@@ -24,6 +26,8 @@ export function TimberTodosPanel({ context }: { context: PluginContext }) {
       key={JSON.stringify([scope.key, scope.online])}
       context={context}
       scope={scope.key}
+      agent={scope.agent}
+      serving={scope.serving}
       online={scope.online}
       cwd={scope.cwd}
       surface="panel"
