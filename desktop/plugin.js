@@ -62,7 +62,9 @@ function parseState(value) {
     fetchedAt: typeof value.fetchedAt === "number" ? value.fetchedAt : null,
     fetchError: typeof value.fetchError === "string" ? value.fetchError : null,
     prs: parsePrs(value.prs),
-    prsAt: typeof value.prsAt === "number" ? value.prsAt : null
+    prsAt: typeof value.prsAt === "number" ? value.prsAt : null,
+    prsError: typeof value.prsError === "string" ? value.prsError : null,
+    prsAttemptedAt: typeof value.prsAttemptedAt === "number" ? value.prsAttemptedAt : null
   };
 }
 function parsePreview(value) {
@@ -1699,6 +1701,10 @@ function WorktreeView({
               ] }),
               (blockedAdd || blockedCreate) && !authenticationRequired && /* @__PURE__ */ jsx2("p", { role: "status", children: "The last attempt may have partially completed. Review the listing, then use Refresh before retrying." }),
               data?.warnings.length ? /* @__PURE__ */ jsx2("div", { "aria-label": "Backend warnings", children: data.warnings.map((text, index) => /* @__PURE__ */ jsx2("p", { style: muted2, children: text }, index)) }) : null,
+              data?.prsError ? /* @__PURE__ */ jsxs2("p", { role: "status", style: muted2, children: [
+                "Pull request state is unavailable: ",
+                data.prsError
+              ] }) : null,
               adding && /* @__PURE__ */ jsxs2(
                 "form",
                 {
@@ -1982,7 +1988,7 @@ function WorktreeView({
                     const color = actionColor(action, worktree, pr?.checks);
                     const behind = worktree.behind ?? 0;
                     const canRebase = worktree.clean && !worktree.statusError && behind > 0;
-                    const statePending = !prsLoaded && !worktree.statusError && !worktree.merged;
+                    const statePending = !prsLoaded && !data?.prsError && !worktree.statusError && !worktree.merged;
                     const rebaseHint = !worktree.clean || worktree.statusError ? "Rebase requires a clean worktree; commit or stash changes first" : `Rebase ${behind} commit${behind === 1 ? "" : "s"} onto ${worktree.upstream ?? "upstream"}; conflicts are aborted`;
                     return /* @__PURE__ */ jsxs2(
                       "li",

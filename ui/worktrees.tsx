@@ -1083,6 +1083,11 @@ export function WorktreeView({
             ))}
           </div>
         ) : null}
+        {data?.prsError ? (
+          <p role="status" style={muted}>
+            Pull request state is unavailable: {data.prsError}
+          </p>
+        ) : null}
         {adding && (
           <form
             aria-label="Add repository"
@@ -1351,7 +1356,10 @@ export function WorktreeView({
             const canRebase =
               worktree.clean && !worktree.statusError && behind > 0;
             const statePending =
-              !prsLoaded && !worktree.statusError && !worktree.merged;
+              !prsLoaded &&
+              !data?.prsError &&
+              !worktree.statusError &&
+              !worktree.merged;
             const rebaseHint =
               !worktree.clean || worktree.statusError
                 ? "Rebase requires a clean worktree; commit or stash changes first"

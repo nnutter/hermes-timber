@@ -66,6 +66,8 @@ export interface TimberState {
   fetchError: string | null;
   prs: Record<string, PrEntry>;
   prsAt: number | null;
+  prsError: string | null;
+  prsAttemptedAt: number | null;
 }
 
 export interface RemovePreview {
@@ -238,6 +240,9 @@ export function parseState(value: unknown): TimberState {
     fetchError: typeof value.fetchError === "string" ? value.fetchError : null,
     prs: parsePrs(value.prs),
     prsAt: typeof value.prsAt === "number" ? value.prsAt : null,
+    prsError: typeof value.prsError === "string" ? value.prsError : null,
+    prsAttemptedAt:
+      typeof value.prsAttemptedAt === "number" ? value.prsAttemptedAt : null,
   };
 }
 

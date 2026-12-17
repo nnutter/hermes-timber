@@ -87,6 +87,8 @@ const state: TimberState = {
   fetchError: null,
   prs: {},
   prsAt: Date.now(),
+  prsError: null,
+  prsAttemptedAt: Date.now(),
 };
 const rest = vi.fn<PluginContext["rest"]>();
 const register = vi.fn<PluginContext["register"]>(() => () => {});
@@ -1014,6 +1016,23 @@ describe("Timber worktrees", () => {
         message: "Timber is not installed for the mim agent.",
       }),
     );
+  });
+
+  it("stops the row spinner when pull request state is unavailable", async () => {
+    rest.mockResolvedValue({
+      ...state,
+      prsAt: null,
+      prsError:
+        "The gateway cannot find the GitHub CLI (gh); pull request state is unavailable.",
+    });
+    mountPanel();
+    await loaded("working");
+    expect(
+      await screen.findByText(/pull request state is unavailable/i),
+    ).toBeInTheDocument();
+    expect(
+      screen.queryByLabelText(/Loading action for/),
+    ).not.toBeInTheDocument();
   });
 });
 
