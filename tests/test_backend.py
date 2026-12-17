@@ -10,6 +10,7 @@ import shutil
 import sqlite3
 import subprocess
 import sys
+import time
 from collections.abc import Generator
 from dataclasses import dataclass
 from pathlib import Path
@@ -717,3 +718,72 @@ def test_missing_timber_explains_the_gateway_environment(
 	assert caught.value.status_code == 502
 	assert "TIMBER_BIN" in caught.value.detail
 	assert "PATH" in caught.value.detail
+
+
+def test_todo_args_use_the_current_scope_flags() -> None:
+	assert api.todo_args("example/demo", "done", "repo") == [
+		"timber",
+		"todo",
+		"done@example/demo",
+	]
+	assert api.todo_args("example/demo", "done", "worktree") == [
+		"timber",
+		"todo",
+		"done@example/demo",
+		"--worktree",
+	]
+
+
+def test_old_timber_worktree_flag_is_reported_as_an_upgrade(
+	monkeypatch: pytest.MonkeyPatch,
+) -> None:
+	real_run = api.run
+
+	def old_timber(
+		argv: list[str], cwd: Path | None = None, timeout: int = 60
+	) -> subprocess.CompletedProcess[str]:
+		if argv[0] == "timber" and argv[1:2] == ["todo"]:
+			return subprocess.CompletedProcess(argv, 1, "", "ERROR Unknown flag: --worktree.")
+		return real_run(argv, cwd, timeout)
+
+	monkeypatch.setattr(api, "run", old_timber)
+	with pytest.raises(HTTPException) as caught:
+		api.read_todo_list("example/demo", "keep", "worktree")
+	assert caught.value.status_code == 422
+	assert "newer Timber" in caught.value.detail
+
+
+def test_refresh_pr_cache_reports_missing_gh(
+	monkeypatch: pytest.MonkeyPatch,
+) -> None:
+	def missing_gh() -> None:
+		raise HTTPException(502, "Command failed: gh: [Errno 2] No such file or directory: 'gh'")
+
+	monkeypatch.setattr(api, "read_pr_entries", missing_gh)
+	monkeypatch.setattr(api, "_pr_cache_error", None)
+	monkeypatch.setattr(api, "_pr_cache_attempt_at", None)
+	api.refresh_pr_cache()
+	assert api._pr_cache_error is not None
+	assert "GitHub CLI (gh)" in api._pr_cache_error
+	assert api._pr_cache_attempt_at is not None
+
+
+def test_state_exposes_the_pull_request_error(
+	sandbox: Sandbox, monkeypatch: pytest.MonkeyPatch
+) -> None:
+	attempted = time.time()
+	monkeypatch.setattr(
+		api,
+		"pr_cache_snapshot",
+		lambda: (
+			{},
+			None,
+			"The gateway cannot find the GitHub CLI (gh); pull request state is unavailable.",
+			attempted,
+		),
+	)
+	response = sandbox.client.get("/state")
+	assert response.status_code == 200, response.text
+	body = response.json()
+	assert "GitHub CLI (gh)" in body["prsError"]
+	assert body["prsAttemptedAt"] == pytest.approx(attempted * 1000)
