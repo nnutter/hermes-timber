@@ -8,14 +8,14 @@ uv = "latest"
 node = "24.22.1"
 
 # hk is pinned: hk.pkl imports an exact hk release, and hk-config targets it.
-hk = "2.16.0"
+hk = "2.18.0"
 
 ruff = "latest"
 "pypi:ty" = "latest"
 tombi = "latest"
 yamlfmt = "latest"
 pkl = "latest"
-jactionlint = "latest"
+arbitre = "latest"
 betterleaks = "latest"
 shellcheck = "0.11.0"
 shfmt = "latest"
